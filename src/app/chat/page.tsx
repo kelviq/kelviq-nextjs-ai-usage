@@ -18,9 +18,7 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [sessionTokens, setSessionTokens] = useState(0);
-  const [localTokenOffset, setLocalTokenOffset] = useState(0);
-  const [serverUsage, setServerUsage] = useState<number | null>(null);
-  const [serverLimit, setServerLimit] = useState<number | null>(null);
+  const [usageOffset, setUsageOffset] = useState(0);
   const [model, setModel] = useState("gpt-3.5-turbo");
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -30,37 +28,25 @@ export default function ChatPage() {
   const prioritySpeed = useBooleanEntitlement(FEATURE_ID.PRIORITY_SPEED);
   const chatExport = useBooleanEntitlement(FEATURE_ID.CHAT_EXPORT);
 
-  // Prefer server-confirmed values, fall back to React SDK initial load
-  const baseUsage = serverUsage ?? (tokenEntitlement.data?.used ?? 0);
-  const tokenUsage = baseUsage + localTokenOffset;
-  const tokenLimit = serverLimit ?? (tokenEntitlement.data?.limit ?? 1000);
+  // SDK initial value + local offset — updates once per message, no server reconciliation
+  const tokenUsage = (tokenEntitlement.data?.used ?? 0) + usageOffset;
+  const tokenLimit = tokenEntitlement.data?.limit ?? 1000;
   const hasGpt4 = gpt4Entitlement.data?.hasAccess ?? false;
   const hasPriority = prioritySpeed.data?.hasAccess ?? false;
   const hasExport = chatExport.data?.hasAccess ?? false;
 
-  async function reportUsage(tokens: number) {
-    try {
-      const res = await fetch("/api/usage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerId: DEMO_CUSTOMER_ID,
-          featureId: FEATURE_ID.AI_TOKENS,
-          value: tokens,
-          behaviour: "DELTA",
-        }),
-      });
-      const data = await res.json();
-      // Update with real values from Kelviq, reset optimistic offset
-      const ent = data.entitlements?.[0];
-      if (ent) {
-        setServerUsage(ent.currentUsage ?? 0);
-        setServerLimit(ent.usageLimit ?? tokenLimit);
-        setLocalTokenOffset(0);
-      }
-    } catch {
-      // Usage reporting failed — optimistic offset stays
-    }
+  function reportUsage(tokens: number) {
+    // Fire and forget — report to Kelviq in background
+    fetch("/api/usage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customerId: DEMO_CUSTOMER_ID,
+        featureId: FEATURE_ID.AI_TOKENS,
+        value: tokens,
+        behaviour: "DELTA",
+      }),
+    }).catch(() => {});
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -89,8 +75,7 @@ export default function ChatPage() {
       if (data.usage) {
         const tokens = data.usage.totalTokens;
         setSessionTokens((prev) => prev + tokens);
-        // Update meter instantly, report to Kelviq in background
-        setLocalTokenOffset((prev) => prev + tokens);
+        setUsageOffset((prev) => prev + tokens);
         reportUsage(tokens);
       }
     } catch {
